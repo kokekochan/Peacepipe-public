@@ -1,12 +1,25 @@
-# Peacepipe
+<p align="center">
+  <img src="app/share/peacepipe.svg" width="72" height="72" alt="Peacepipe logo">
+</p>
 
-Peacepipe is a Linux equalizer and mixer for PipeWire. The Qt window and
-Omarchy panel control one persistent user service. New setups open in
-**Normal** with Flat EQ, output and volume controls, band faders and presets.
-**Advanced** adds precise frequency, gain, Q, channel and filter controls,
-a draggable response graph, effects, mixing, routing and imports. Use the
-mode switch in either client or Ctrl+M in the window. Switching views keeps
-the sound and any active effects. EQ ON is green and EQ OFF is red.
+<h1 align="center">Peacepipe</h1>
+<p align="center">A native Linux equalizer and mixer for PipeWire.</p>
+<p align="center">
+  <a href="#install-or-update-native-peacepipe">Install</a> ·
+  <a href="#listen-and-record">Listen &amp; record</a> ·
+  <a href="#build-and-test">Build &amp; test</a>
+</p>
+
+![Peacepipe’s native Omarchy panel, showing the response curve and ten-band equalizer](docs/images/peacepipe-native-equalizer.png)
+
+*The native Omarchy panel with a custom ten-band EQ curve.*
+
+**Normal** keeps the equalizer, presets, output and volume at hand.
+**Advanced** adds a draggable response graph, per-band frequency, gain and Q,
+effects, mixing, routing and imports. The standalone Qt window and compact
+Omarchy panel control the same PipeWire user service, so changing views leaves
+the sound and active effects in place. Use the mode switch, or Ctrl+M in the
+Qt window.
 
 ## Install or update Native Peacepipe
 
