@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Peacepipe
+Comment=Native PipeWire audio management and DSP
+Exec=peacepipe
+Icon=peacepipe
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+Keywords=audio;equalizer;dsp;pipewire;mixer;
+StartupWMClass=peacepipe

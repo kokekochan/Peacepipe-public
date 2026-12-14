@@ -1,0 +1,4 @@
+Preamp: loud
+Filter 1: ON ZZ Fc nope Gain 2 Q nope
+Filter 2: OFF PK Fc 100 Hz Gain 2 dB Q 1
+GraphicEQ: 20 nope; 30

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+for tool in jq pw-dump pw-cli python3; do command -v "$tool" >/dev/null || { echo "Missing $tool"; exit 1; }; done
+umask 077
+backup=$(mktemp -d "$HOME/eq-backup.XXXXXXXX")
+echo "Backup: $backup"
+put() {
+  local dst="$HOME/$2"
+  if [[ -L $dst ]]; then echo "Refusing symlink: $dst"; exit 1; fi
+  if [[ -f $dst ]]; then
+    mkdir -p "$backup/$(dirname "$2")"
+    cp -p "$dst" "$backup/$2"
+  else
+    echo "$2" >> "$backup/new-files"
+  fi
+  install -Dm"$3" "$1" "$dst"
+}
+cfg=.config/equalizerapo
+for f in active.txt config.txt; do
+  if [[ -f "$HOME/$cfg/$f" ]]; then
+    mkdir -p "$backup/$cfg"
+    cp -p "$HOME/$cfg/$f" "$backup/$cfg/"
+  fi
+done
+put core/builtin-presets.json .local/share/equalizerapo/builtin-presets.json 644
+put bin/eapo-ctl .local/bin/eapo-ctl 755
+put 50-equalizer-apo.conf .config/pipewire/pipewire.conf.d/50-equalizer-apo.conf 644
+put equalizerapo-restore.service .config/systemd/user/equalizerapo-restore.service 644
+if [[ ! -e "$HOME/$cfg/state.json" ]]; then
+  jq . original.json > "$backup/initial.json"
+  put "$backup/initial.json" "$cfg/state.json" 600
+else
+  echo "Existing EQ state preserved. Compare with the neutral original.json before enabling."
+fi
+echo "Files staged. Follow README for activation."

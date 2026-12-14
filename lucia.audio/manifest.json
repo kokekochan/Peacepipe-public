@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "lucia.audio",
+  "name": "Audio & Equalizer",
+  "version": "2.0.0",
+  "author": "lucia",
+  "description": "Unified volume, output/input picker, per-app mixer, and Equalizer APO controls",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Audio & Equalizer",
+    "description": "Unified volume, output/input picker, per-app mixer, and Equalizer APO controls",
+    "category": "Audio",
+    "allowMultiple": false
+  }
+}

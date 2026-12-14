@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+build=${PEACEPIPE_BUILD_DIR:-"$root/build"}
+cmake --build "$build" --target peacepipe_dsp_bench peacepipe_daemon_bench -j"$(nproc)" >/dev/null
+"$build/dsp/peacepipe_dsp_bench"
+"$build/daemon/tests/peacepipe_daemon_bench"

@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export HOME=$(mktemp -d)
+export PATH="$HOME:$PATH"
+printf '%s\n' '#!/bin/sh' 'echo '\''[{"id":99,"info":{"props":{"node.name":"equalizer_apo"}}}]'\''' > "$HOME/pw-dump"
+printf '%s\n' '#!/bin/sh' 'echo "$@" > "$HOME/payload"' > "$HOME/pw-cli"
+chmod +x "$HOME/pw-"*
+./install
+ctl="$HOME/.local/bin/eapo-ctl"
+"$ctl" apply |jq -e '.effectivePreamp == -4.5 and .preventClipping'
+grep -q 'set-param 99 Props.*0.595662.*eq_band_9:Gain' "$HOME/payload"
+"$ctl" set-band 2 1 >/dev/null
+./install
+"$ctl" get |jq -e '.bands[2].gain==1'
+"$ctl" set-freq 2 131 >/dev/null
+"$ctl" set-q 2 2.25 >/dev/null
+grep -q 'eq_band_2:Freq.*131.0.*eq_band_2:Q.*2.25' "$HOME/payload"
+"$ctl" save-preset 'A <test> mix' >/dev/null
+"$ctl" store 1 >/dev/null
+"$ctl" scale 0.8 | jq -e '.bands[2].gain==0.8'
+"$ctl" reset | jq -e '.bands[2].freq==125 and .bands[2].q==1.41 and .bands[2].gain==0'
+"$ctl" set-preset 'A <test> mix' | jq -e '.bands[2]=={"freq":131,"q":2.25,"gain":1}'
+"$ctl" delete-preset 'A <test> mix' |jq -e '.customPresets=={}'
+"$ctl" set-preset Rock >/dev/null
+"$ctl" recall 1 | jq -e '.bands[2].freq==131 and .bands[2].q==2.25 and .bands[2].gain==1'
+if "$ctl" store 5 || "$ctl" save-preset Rock; then exit 1; fi
+if "$ctl" set-q 0 0 2>/dev/null; then exit 1; fi
+"$ctl" get | jq -e '.bands[0].q==1.41'
+# A missing graph on first launch must still return editable saved controls.
+printf '%s\n' '#!/bin/sh' 'echo "[]"' > "$HOME/pw-dump"
+mv "$HOME/.config/equalizerapo/active.txt" "$HOME/previous.txt"
+"$ctl" get | jq -e '(.connected == false) and (.bands | length == 10)'
+if "$ctl" set-band 1 -2 2>/dev/null; then exit 1; fi
+printf '%s\n' '#!/bin/sh' 'echo '\''[{"id":99,"info":{"props":{"node.name":"equalizer_apo"}}}]'\''' > "$HOME/pw-dump"
+"$ctl" apply | jq -e '.bands[1].gain == -2'
+grep -q 'eq_band_1:Gain.*-2.00' "$HOME/payload"
+
+# Installed Omarchy plugins cannot contain symlinks. Check the installed
+# widget uses the canonical palette without reaching outside its folder.
+plugin="$HOME/.config/omarchy/plugins/lucia.audio"
+mkdir -p "$plugin/i18n"
+cp lucia.audio/manifest.json "$plugin/"
+printf '%s\n' '#!/bin/sh' 'exit 0' > "$HOME/omarchy"
+chmod +x "$HOME/omarchy"
+./install-widget
+cmp quick/Brand.js "$plugin/Brand.js"
+[[ ! -L "$plugin/Brand.js" ]]
+grep -q '^import "Brand.js" as Brand' "$plugin/"{Panel,EqualizerView}.qml
+
+# Use a fake regedit and a deliberately conflicting theme. No Wine session.
+wine="$HOME/.local/share/equalizerapo/wine"
+theme="$HOME/.local/state/omarchy/current/theme"
+mkdir -p "$wine" "$theme"
+cp quick/Brand.js "$wine/../"
+cp bin/peace-theme-sync "$HOME/.local/bin/"
+printf '%s\n' '#!/bin/sh' 'cp "$3" "$HOME/registry"' > "$HOME/wine"
+printf '%s\n' '#!/bin/sh' 'exit 0' > "$HOME/wineserver"
+chmod +x "$HOME/wine" "$HOME/wineserver"
+for colors in fallback override; do
+  if [[ $colors == override ]]; then
+    echo 'accent = "#ff0000"' > "$theme/colors.toml"
+  fi
+  "$HOME/.local/bin/peace-theme-sync" "$colors" --force
+  for key in ActiveBorder ActiveTitle InactiveBorder WindowFrame Hilight MenuHilight; do
+    grep -q "\"$key\"=\"0 49 83\"" "$HOME/registry"
+  done
+  grep -q '"HilightText"="255 255 255"' "$HOME/registry"
+done

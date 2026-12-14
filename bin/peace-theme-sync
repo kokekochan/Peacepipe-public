@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Sync Peace (Wine) HiDPI scaling and colors with the active Omarchy theme."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+WINEPREFIX = Path.home() / ".local/share/equalizerapo/wine"
+STAMP_FILE = WINEPREFIX / ".theme-stamp"
+
+
+def brand_color() -> tuple[int, int, int]:
+    source = Path(__file__).resolve().parents[1] / "quick/Brand.js"
+    if not source.is_file():
+        source = WINEPREFIX.parent / "Brand.js"
+    match = re.search(r'^var blue = "#([0-9a-fA-F]{6})"', source.read_text(), re.MULTILINE)
+    if not match:
+        raise ValueError(f"Missing blue token in {source}")
+    return tuple(bytes.fromhex(match[1]))
+
+
+BRAND_PRUSSIAN_BLUE = brand_color()
+BRAND_FOREGROUND = (255, 255, 255)
+
+
+def slugify(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+
+
+def get_theme_name() -> str:
+    if len(sys.argv) > 1 and sys.argv[1] != "--force":
+        return sys.argv[1]
+    try:
+        out = subprocess.check_output(["omarchy", "theme", "current"], text=True, stderr=subprocess.DEVNULL)
+        return out.strip()
+    except Exception:
+        return "prussian-blue"
+
+
+def find_colors_toml(theme_name: str) -> Path | None:
+    slug = slugify(theme_name)
+    candidates = [
+        Path.home() / ".config/omarchy/themes" / slug / "colors.toml",
+        Path.home() / ".local/share/omarchy/themes" / slug / "colors.toml",
+        Path("/usr/share/omarchy/themes") / slug / "colors.toml",
+        Path.home() / ".local/state/omarchy/current/theme/colors.toml",
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def parse_colors(path: Path) -> dict[str, tuple[int, int, int]]:
+    colors: dict[str, tuple[int, int, int]] = {}
+    for line in path.read_text().splitlines():
+        m = re.match(r'^\s*([a-zA-Z0-9_]+)\s*=\s*"#([0-9a-fA-F]{6})"', line)
+        if m:
+            h = m.group(2)
+            colors[m.group(1)] = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    return colors
+
+
+def blend(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    return tuple(max(0, min(255, int(round(a * (1 - t) + b * t)))) for a, b in zip(c1, c2))
+
+
+def rgb_str(c: tuple[int, int, int]) -> str:
+    return f"{c[0]} {c[1]} {c[2]}"
+
+
+def get_dpi() -> int:
+    try:
+        out = subprocess.check_output(["hyprctl", "monitors", "-j"], text=True, stderr=subprocess.DEVNULL)
+        monitors = json.loads(out)
+        scale = max((float(m.get("scale", 1.0)) for m in monitors), default=1.0)
+        dpi = int(round(96 * scale))
+        return max(96, min(384, dpi))
+    except Exception:
+        return 192
+
+
+def main() -> int:
+    force = "--force" in sys.argv
+    theme_name = get_theme_name()
+    colors_path = find_colors_toml(theme_name)
+    dpi = get_dpi()
+    modified = colors_path.stat().st_mtime_ns if colors_path else 0
+    stamp = f"{slugify(theme_name)}:{dpi}:{modified}:{BRAND_PRUSSIAN_BLUE}"
+    if not force and STAMP_FILE.is_file() and STAMP_FILE.read_text().strip() == stamp:
+        return 0
+
+    c = parse_colors(colors_path) if colors_path else {}
+    bg = c.get("background", (14, 14, 16))
+    fg = c.get("foreground", (230, 230, 233))
+    accent = BRAND_PRUSSIAN_BLUE
+    sel_bg = accent
+    sel_fg = BRAND_FOREGROUND
+    surface = c.get("color0", blend(bg, fg, 0.06))
+    muted = c.get("color8", blend(bg, fg, 0.45))
+
+    # Subtle flat-modern bevels derived from the theme palette
+    btn_face = blend(bg, surface, 0.85) if surface != bg else blend(bg, fg, 0.06)
+    btn_hilight = blend(btn_face, fg, 0.14)
+    btn_light = blend(btn_face, fg, 0.08)
+    btn_shadow = blend(bg, (0, 0, 0), 0.35)
+    btn_dk_shadow = blend(bg, (0, 0, 0), 0.65)
+    window_bg = bg
+    inactive_title = blend(bg, surface, 0.6)
+    menu_bg = btn_face
+    info_bg = blend(bg, surface, 1.0)
+
+    win_colors = {
+        "ActiveBorder": rgb_str(accent),
+        "ActiveTitle": rgb_str(accent),
+        "AppWorkSpace": rgb_str(bg),
+        "Background": rgb_str(bg),
+        "ButtonAlternateFace": rgb_str(btn_face),
+        "ButtonDkShadow": rgb_str(btn_dk_shadow),
+        "ButtonFace": rgb_str(btn_face),
+        "ButtonHilight": rgb_str(btn_hilight),
+        "ButtonLight": rgb_str(btn_light),
+        "ButtonShadow": rgb_str(btn_shadow),
+        "ButtonText": rgb_str(fg),
+        "GradientActiveTitle": rgb_str(accent),
+        "GradientInactiveTitle": rgb_str(inactive_title),
+        "GrayText": rgb_str(muted),
+        "Hilight": rgb_str(sel_bg),
+        "HilightText": rgb_str(sel_fg),
+        "HotTrackingColor": rgb_str(accent),
+        "InactiveBorder": rgb_str(accent),
+        "InactiveTitle": rgb_str(inactive_title),
+        "InactiveTitleText": rgb_str(muted),
+        "InfoText": rgb_str(fg),
+        "InfoWindow": rgb_str(info_bg),
+        "Menu": rgb_str(menu_bg),
+        "MenuBar": rgb_str(menu_bg),
+        "MenuHilight": rgb_str(sel_bg),
+        "MenuText": rgb_str(fg),
+        "Scrollbar": rgb_str(bg),
+        "TitleText": rgb_str(sel_fg),
+        "Window": rgb_str(window_bg),
+        "WindowFrame": rgb_str(accent),
+        "WindowText": rgb_str(fg),
+    }
+
+    lines = [
+        "Windows Registry Editor Version 5.00",
+        "",
+        "[HKEY_CURRENT_USER\\Control Panel\\Desktop]",
+        f'"LogPixels"=dword:{dpi:08x}',
+        "",
+        "[HKEY_CURRENT_USER\\Software\\Wine\\Fonts]",
+        f'"LogPixels"=dword:{dpi:08x}',
+        "",
+        "[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Hardware Profiles\\Current\\Software\\Fonts]",
+        f'"LogPixels"=dword:{dpi:08x}',
+        "",
+        "[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager]",
+        '"ThemeActive"="0"',
+        "",
+        "[HKEY_CURRENT_USER\\Control Panel\\Colors]",
+    ]
+    for k, v in win_colors.items():
+        lines.append(f'"{k}"="{v}"')
+    lines.append("")
+    lines.append("[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager\\Control Panel\\Colors]")
+    for k, v in win_colors.items():
+        lines.append(f'"{k}"="{v}"')
+    lines.append("")
+
+    reg_text = "\r\n".join(lines)
+
+    env = os.environ.copy()
+    env["WINEPREFIX"] = str(WINEPREFIX)
+    env["WINEDEBUG"] = "-all"
+    env["WINEDLLOVERRIDES"] = "mscoree,mshtml,winemenubuilder.exe="
+
+    with tempfile.NamedTemporaryFile("w", suffix=".reg", delete=False) as f:
+        f.write(reg_text)
+        reg_path = f.name
+
+    try:
+        subprocess.run(["wine", "regedit", "/S", reg_path], env=env, check=True)
+        subprocess.run(["wineserver", "-w"], env=env, check=False)
+    finally:
+        try:
+            os.unlink(reg_path)
+        except OSError:
+            pass
+
+    STAMP_FILE.write_text(stamp + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

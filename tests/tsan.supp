@@ -1,0 +1,45 @@
+# Qt's test watchdog thread triggers a false positive in libQt6Test during
+# process teardown (observed with Qt 6.12). All test bodies have completed
+# before this race is reported.
+race:libQt6Test.so
+
+# PipeWireGraph hands immutable value snapshots to Qt queued connections.
+# TSan does not model Qt's queued-event synchronization and reports the
+# lambda's heap storage as a race between the PipeWire thread and the main
+# thread. The payload is written before it is queued and read only after the
+# queued call is delivered.
+race:PipeWireGraph::publish
+race:PipeWireGraph::remove
+race:PipeWireGraph::virtualProxy
+race:PipeWireGraph::linkProxy
+# Qt's posted-event allocator/free path is synchronized inside Qt's event
+# dispatcher; TSan does not follow that handoff.
+race:QCoreApplicationPrivate::sendPostedEvents
+race:QMetaObject::invokeMethodImpl
+# Registry removal callbacks queue immutable ids/proxies to the Qt main
+# thread; TSan cannot see Qt's queued-event synchronization.
+race:PipeWireGraph::onRegistryGlobalRemove
+race:PipeWireGraph::onMetadataProperty
+# Virtual-node and link-factory proxy callbacks use the same immutable
+# graph/proxy payload handoff to Qt's queued connections.
+race:onVirtualBound
+race:onVirtualRemoved
+race:onVirtualDestroyed
+race:onLinkFactoryBound
+race:onLinkFactoryRemoved
+race:onLinkFactoryDestroyed
+# Core error callbacks marshal a value-copied error message/disconnection
+# state through the same queued-event path.
+race:PipeWireGraph::handleCoreError
+race:QMetaObject::activate
+# PipeWire maps and recycles audio memblocks under its pool locks. TSan does
+# not model that synchronization and reports the data-loop copy against a
+# control-thread mapping of a recycled buffer.
+race:pw_memblock_map
+# Qt's queued signal/slot event owns argument storage; TSan does not model
+# the event-loop handoff when the event is destroyed on the receiver thread.
+race:QQueuedMetaCallEvent
+# Qt's queued signal invocation reads argument storage written by the
+# emitting thread; the event loop provides the synchronization TSan cannot
+# see.
+race:QtPrivate::FunctorCall

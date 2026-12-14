@@ -1,0 +1,16 @@
+[Unit]
+Description=Restore saved Equalizer APO preset into PipeWire filter-chain
+After=pipewire.service wireplumber.service
+PartOf=pipewire.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=2
+ExecStart=%h/.local/bin/eapo-ctl apply
+
+[Install]
+WantedBy=default.target pipewire.service

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+"$HOME/.local/bin/peace-theme-sync" || true
+export WINEPREFIX=$HOME/.local/share/equalizerapo/wine WINEDEBUG=-all
+export WINEDLLOVERRIDES='mscoree,mshtml,winemenubuilder.exe='
+cd "$WINEPREFIX/drive_c/EqualizerAPO/config" && exec wine Peace.exe "$@"

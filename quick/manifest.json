@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "lucia.audio",
+  "name": "Peacepipe",
+  "version": "3.0.0",
+  "author": "lucia",
+  "description": "Native PipeWire volume, devices, applications and equalizer",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "Panel.qml" },
+  "barWidget": {
+    "displayName": "Peacepipe",
+    "description": "Volume, devices, applications and EQ in one native panel",
+    "category": "Audio",
+    "allowMultiple": false
+  }
+}

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exe=$(realpath "${1:?Supply the original Peace.exe}")
+cd "$(dirname "$0")"
+[[ $(sha256sum < "$exe" | cut -d' ' -f1) == ee23b732d3dbb6882bce686030affd2e26d3d38c51c7c288c3190d6696257b27 ]] || { echo "Different Peace build"; exit 1; }
+command -v wine >/dev/null
+export WINEPREFIX="$HOME/.local/share/equalizerapo/wine"
+[[ ! -e $WINEPREFIX && ! -e $HOME/.local/bin/peace && ! -e $HOME/.local/bin/peace-theme-sync ]] || { echo "Existing Peace installation, inspect first"; exit 1; }
+wineboot -i
+wineserver -w
+dir="$WINEPREFIX/drive_c/EqualizerAPO/config"
+install -Dm755 "$exe" "$dir/Peace.exe"
+printf 'Include: peace.txt\r\n' > "$dir/config.txt"
+touch "$dir/peace.txt"
+install -Dm644 quick/Brand.js "$WINEPREFIX/../Brand.js"
+install -Dm755 -t "$HOME/.local/bin" bin/peace bin/peace-theme-sync

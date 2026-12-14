@@ -1,0 +1,12 @@
+{
+  "panel.title": "Peacepipe",
+  "panel.output": "Outputs",
+  "panel.input": "Inputs",
+  "panel.applications": "Streams",
+  "panel.equalizer": "Equalizer",
+  "panel.effects": "Effects",
+  "panel.mixer": "Mixer",
+  "panel.routing": "Routing",
+  "panel.presets": "Presets & IO",
+  "panel.open": "Window"
+}

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+PEACEPIPE_SOURCE_DIR="$root" PEACEPIPE_BUILD_DIR="${PEACEPIPE_BUILD_DIR:-$root/build}" \
+  python3 "$root/tests/integration/soak-test.py"

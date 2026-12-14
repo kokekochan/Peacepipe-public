@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Native CLI controller for Equalizer APO on PipeWire (~/.config/equalizerapo)."""
+
+import json
+import copy
+import math
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+CONFIG_DIR = Path.home() / ".config/equalizerapo"
+STATE_FILE = CONFIG_DIR / "state.json"
+ACTIVE_FILE = CONFIG_DIR / "active.txt"
+MAIN_FILE = CONFIG_DIR / "config.txt"
+
+BAND_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+DEFAULT_Q = 1.41
+
+catalog = Path(__file__).resolve().parents[1] / "core/builtin-presets.json"
+if not catalog.is_file():
+    catalog = Path.home() / ".local/share/equalizerapo/builtin-presets.json"
+BUILTIN_PRESETS = {preset["name"]: preset for preset in json.loads(catalog.read_text())}
+
+
+def clamp(val: float, lo: float = -12.0, hi: float = 12.0) -> float:
+    return round(max(lo, min(hi, float(val))), 1)
+
+
+def filter_values(b):
+    freq, q = float(b["freq"]), float(b["q"])
+    if not (20 <= freq <= 20000 and 0.1 <= q <= 20):
+        raise ValueError("Frequency must be 20–20000 Hz and Q 0.1–20")
+    return round(freq), round(q, 2)
+
+
+def effective_preamp(st: dict) -> float:
+    """Preamp actually applied. With prevent clipping on, it is lowered so the
+    largest band boost cannot push the signal above 0 dB."""
+    preamp = clamp(st.get("preamp", 0.0))
+    if not st.get("preventClipping", False):
+        return preamp
+    max_boost = max([0.0] + [clamp(b.get("gain", 0.0)) for b in st["bands"]])
+    return round(min(preamp, -max_boost), 1)
+
+
+def atomic_write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def default_state() -> dict:
+    return {
+        "enabled": True,
+        "preset": "Flat",
+        "preamp": BUILTIN_PRESETS["Flat"]["preamp"],
+        "bands": [
+            {"freq": f, "gain": g, "q": DEFAULT_Q}
+            for f, g in zip(BAND_FREQS, BUILTIN_PRESETS["Flat"]["gains"])
+        ],
+        "customPresets": {},
+        "preventClipping": True,
+    }
+
+
+def load_state() -> dict:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    if not STATE_FILE.is_file():
+        st = default_state()
+        save_and_apply(st)
+        return st
+    try:
+        st = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(st.get("bands"), list) or len(st["bands"]) != len(BAND_FREQS):
+            raise ValueError("invalid bands")
+        st.setdefault("customPresets", {})
+        st.setdefault("preventClipping", False)
+        return st
+    except Exception:
+        st = default_state()
+        save_and_apply(st)
+        return st
+
+
+def find_eapo_node_id() -> int | None:
+    try:
+        out = subprocess.check_output(["pw-dump"], text=True, stderr=subprocess.DEVNULL)
+        for obj in json.loads(out):
+            props = obj.get("info", {}).get("props", {})
+            if props.get("node.name") == "equalizer_apo":
+                return int(obj["id"])
+    except Exception:
+        pass
+    return None
+
+
+def apply_to_pipewire(st: dict) -> None:
+    node_id = find_eapo_node_id()
+    if node_id is None:
+        raise SystemExit("EQ settings saved. Check PipeWire and the equalizer_apo filter, then run eapo-ctl apply.")
+    enabled = bool(st.get("enabled", True))
+    if enabled:
+        preamp_lin = 10.0 ** (effective_preamp(st) / 20.0)
+        parts = [f'"eq_preamp:Gain 1" {preamp_lin:.6f}']
+        for idx, b in enumerate(st["bands"]):
+            freq, q = filter_values(b)
+            parts.extend([f'"eq_band_{idx}:Freq" {freq}.0', f'"eq_band_{idx}:Q" {q:.2f}'])
+            gain = clamp(b.get("gain", 0.0))
+            parts.append(f'"eq_band_{idx}:Gain" {gain:.2f}')
+    else:
+        parts = ['"eq_preamp:Gain 1" 1.000000']
+        for idx in range(len(BAND_FREQS)):
+            parts.append(f'"eq_band_{idx}:Gain" 0.00')
+
+    payload = "{ params = [ " + " ".join(parts) + " ] }"
+    subprocess.run(
+        ["pw-cli", "set-param", str(node_id), "Props", payload],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+    )
+
+
+def save_and_apply(st: dict, *, apply=True) -> None:
+    atomic_write(STATE_FILE, json.dumps(st, indent=2) + "\n")
+
+    lines = [
+        "Device: all",
+        "Channel: all",
+        f"Preamp: {effective_preamp(st):.1f} dB",
+    ]
+    for idx, b in enumerate(st["bands"], start=1):
+        gain = clamp(b.get("gain", 0.0))
+        freq = int(b.get("freq", BAND_FREQS[idx - 1]))
+        q = float(b.get("q", DEFAULT_Q))
+        if abs(gain) >= 0.05:
+            lines.append(f"Filter {idx}: ON PK Fc {freq} Hz Gain {gain:.1f} dB Q {q:.2f}")
+        else:
+            lines.append(f"Filter {idx}: OFF PK Fc {freq} Hz Gain 0.0 dB Q {q:.2f}")
+    atomic_write(ACTIVE_FILE, "\n".join(lines) + "\n")
+
+    if st.get("enabled", True):
+        atomic_write(MAIN_FILE, "Include: active.txt\n")
+    else:
+        atomic_write(MAIN_FILE, "# Equalizer APO bypassed\n")
+
+    if apply:
+        apply_to_pipewire(st)
+
+
+def all_presets(st: dict) -> dict:
+    merged = dict(BUILTIN_PRESETS)
+    for k, v in st.get("customPresets", {}).items():
+        merged[k] = v
+    return merged
+
+
+def output_state(st: dict) -> None:
+    out = dict(st)
+    out["presetNames"] = list(all_presets(st).keys())
+    out["effectivePreamp"] = effective_preamp(st)
+    print(json.dumps(out))
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    cmd = args[0] if args else "get"
+    st = load_state()
+
+    if cmd == "apply":
+        save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd == "get":
+        connected = find_eapo_node_id() is not None
+        if not MAIN_FILE.is_file() or not ACTIVE_FILE.is_file():
+            save_and_apply(st, apply=connected)
+        output_state(dict(st, connected=connected))
+        return 0
+
+    if cmd == "toggle":
+        st["enabled"] = not bool(st.get("enabled", True))
+        save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd == "set-enabled" and len(args) >= 2:
+        st["enabled"] = args[1].lower() in ("1", "true", "on", "yes")
+        save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd == "set-prevent-clipping" and len(args) >= 2:
+        st["preventClipping"] = args[1].lower() in ("1", "true", "on", "yes")
+        save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd == "set-preamp" and len(args) >= 2:
+        st["preamp"] = clamp(float(args[1]))
+        st["preset"] = "Custom"
+        save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd == "set-band" and len(args) >= 3:
+        idx = int(args[1])
+        if 0 <= idx < len(st["bands"]):
+            st["bands"][idx]["gain"] = clamp(float(args[2]))
+            st["preset"] = "Custom"
+            save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd in ("set-freq", "set-q") and len(args) == 3:
+        idx = int(args[1])
+        if not 0 <= idx < len(BAND_FREQS):
+            return 2
+        b = st["bands"][idx]
+        b[cmd[4:]] = float(args[2])
+        b["freq"], b["q"] = filter_values(b)
+        st["preset"] = "Custom"
+        save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd == "scale" and len(args) == 2:
+        factor = float(args[1])
+        if factor not in (0.8, 1.25):
+            return 2
+        for b in st["bands"]:
+            b["gain"] = clamp(b["gain"] * factor)
+        st["preset"] = "Custom"
+        save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd in ("store", "recall") and len(args) == 2:
+        slot = args[1]
+        if slot not in ("1", "2", "3", "4"):
+            return 2
+        slots = st.setdefault("slots", {})
+        if cmd == "store":
+            slots[slot] = {key: copy.deepcopy(st[key]) for key in ("bands", "preamp", "preventClipping")}
+        elif slot in slots:
+            for key in ("bands", "preamp", "preventClipping"):
+                st[key] = copy.deepcopy(slots[slot][key])
+            st["preset"] = "Custom"
+        else:
+            return 2
+        save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd == "set-preset" and len(args) >= 2:
+        name = " ".join(args[1:])
+        presets = all_presets(st)
+        if name in presets:
+            p = presets[name]
+            st["preset"] = name
+            st["bands"] = copy.deepcopy(p.get("bands", default_state()["bands"]))
+            st["preamp"] = clamp(p.get("preamp", 0.0))
+            for i, g in enumerate(p.get("gains", [0.0] * len(BAND_FREQS))[: len(BAND_FREQS)]):
+                st["bands"][i]["gain"] = clamp(g)
+            save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd == "reset":
+        st["preset"] = "Flat"
+        st["preamp"] = 0.0
+        st["bands"] = default_state()["bands"]
+        for b in st["bands"]:
+            b["gain"] = 0.0
+        save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd == "save-preset" and len(args) >= 2:
+        name = " ".join(args[1:]).strip()
+        if name in BUILTIN_PRESETS or name == "Custom" or not name or len(name) > 48 or not name.isprintable():
+            return 2
+        if name:
+            st.setdefault("customPresets", {})[name] = {
+                "preamp": clamp(st.get("preamp", 0.0)),
+                "bands": copy.deepcopy(st["bands"]),
+                "gains": [clamp(b.get("gain", 0.0)) for b in st["bands"]],
+            }
+            st["preset"] = name
+            save_and_apply(st)
+        output_state(st)
+        return 0
+
+    if cmd == "delete-preset" and len(args) >= 2:
+        name = " ".join(args[1:]).strip()
+        if name in st.get("customPresets", {}):
+            del st["customPresets"][name]
+            if st.get("preset") == name:
+                st["preset"] = "Custom"
+            save_and_apply(st)
+        output_state(st)
+        return 0
+
+    print(f"Usage: eapo-ctl [get|toggle|set-enabled|set-prevent-clipping|set-preamp|set-band|set-freq|set-q|scale|store|recall|set-preset|save-preset|delete-preset|reset]", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

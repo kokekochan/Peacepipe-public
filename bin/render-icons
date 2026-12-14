@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Maintainer command. Rebuild the desktop and widget assets from the same
+# SVG geometry and UI token. Consumers only need the checked-in assets.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for tool in inkscape magick; do
+  command -v "$tool" >/dev/null || { echo "Missing icon build tool: $tool" >&2; exit 1; }
+done
+blue=$(sed -nE 's/^var blue = "(#[[:xdigit:]]{6})"$/\1/p' quick/Brand.js)
+[[ $blue =~ ^#[[:xdigit:]]{6}$ ]] || { echo "Bad brand token" >&2; exit 1; }
+svg=app/share/peacepipe.svg
+sed -E "s/stroke=\"#[[:xdigit:]]{6}\"/stroke=\"$blue\"/" "$svg" > quick/peacepipe.svg
+cp quick/peacepipe.svg "$svg"
+for size in 16 22 24 32 48 64 128 256; do
+  out=app/share/icons/hicolor/"$size"x"$size"/apps/peacepipe.png
+  mkdir -p "$(dirname "$out")"
+  # Rasterize coverage separately so edge antialiasing cannot change the hue.
+  inkscape "$svg" --export-type=png --export-width="$size" --export-filename=- |
+    magick -size "$size"x"$size" "xc:$blue" \( png:- -alpha extract \) \
+      -compose CopyOpacity -composite -depth 8 -strip "PNG32:$out"
+done

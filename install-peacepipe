@@ -1,0 +1,333 @@
+#!/usr/bin/env bash
+# Stage, activate, roll back, or remove Peacepipe without touching the legacy
+# Equalizer APO graph until the native controller has been verified.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/" && pwd)"
+prefix=${PEACEPIPE_PREFIX:-"$HOME/.local"}
+config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
+state_home=${XDG_STATE_HOME:-"$HOME/.local/state"}
+backup_root="$state_home/peacepipe/backups"
+service_dir="$config_home/systemd/user"
+plugin_dir="$config_home/omarchy/plugins/lucia.audio"
+legacy_service=equalizerapo-restore.service
+new_service=peacepipe.service
+legacy_pipewire_config="$config_home/pipewire/pipewire.conf.d/50-equalizer-apo.conf"
+
+usage() {
+  cat <<'EOF'
+Usage: ./install-peacepipe [options]
+
+  --stage              Build and install Peacepipe, migrate state, and stage the
+                       Omarchy widget. Does not replace the running legacy EQ.
+  --activate           Start the native controller. Requires --replace-legacy
+                       when the legacy restore service is active.
+  --activate-widget    Install the Peacepipe quick panel (with a backup).
+  --rollback           Restore the previous service/widget state from the latest
+                       installation backup.
+  --uninstall          Stop Peacepipe and remove its installed files. State is
+                       kept unless --purge is given.
+  --purge              With --uninstall, also remove Peacepipe state and presets.
+  --replace-legacy     Allow --activate to disable the legacy restore service.
+  --no-build           Reuse the existing build tree.
+  --help               Show this help.
+
+The staging step never changes hardware volume, default devices, the legacy
+PipeWire graph, or the active Omarchy widget.
+EOF
+}
+
+latest_backup() {
+  if [[ -f $backup_root/latest/install.env ]]; then
+    readlink -f "$backup_root/latest"
+  fi
+}
+
+restart_audio_session() {
+  local services=(pipewire.service wireplumber.service)
+  if systemctl --user is-active --quiet pipewire-pulse.service; then
+    services+=(pipewire-pulse.service)
+  fi
+  systemctl --user restart "${services[@]}"
+}
+
+stop_legacy_restore() {
+  if systemctl --user is-active --quiet "$legacy_service" 2>/dev/null; then
+    systemctl --user stop "$legacy_service"
+  fi
+  if systemctl --user is-enabled --quiet "$legacy_service" 2>/dev/null; then
+    systemctl --user disable "$legacy_service"
+  fi
+}
+
+restore_legacy_restore() {
+  local backup=$1
+  [[ -f "$backup/legacy-enabled" ]] || return 0
+  if [[ $(cat "$backup/legacy-enabled") == enabled ]]; then
+    systemctl --user enable "$legacy_service" 2>/dev/null || true
+  fi
+  if [[ -f "$backup/legacy-active" && $(cat "$backup/legacy-active") == active ]]; then
+    systemctl --user start "$legacy_service" 2>/dev/null || true
+  fi
+}
+
+stage() {
+  local build=true
+  [[ ${1:-} == --no-build ]] && build=false
+  for tool in cmake g++ pkg-config; do
+    command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
+  done
+
+  if $build; then
+    cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX="$prefix" >/dev/null
+    cmake --build "$root/build" -j"$(nproc)" >/dev/null
+  fi
+
+  local stamp backup previous
+  previous=$(latest_backup)
+  stamp=$(date -u +%Y%m%d-%H%M%S-%N)
+  backup="$backup_root/install-$stamp"
+  mkdir -p "$backup/files"
+  if systemctl --user is-enabled --quiet "$legacy_service" 2>/dev/null; then
+    echo enabled > "$backup/legacy-enabled"
+  else
+    echo disabled > "$backup/legacy-enabled"
+  fi
+  if systemctl --user is-active --quiet "$legacy_service" 2>/dev/null; then
+    echo active > "$backup/legacy-active"
+  else
+    echo inactive > "$backup/legacy-active"
+  fi
+  if systemctl --user is-enabled --quiet "$new_service" 2>/dev/null; then
+    touch "$backup/native-enabled"
+  fi
+  if systemctl --user is-active --quiet "$new_service" 2>/dev/null; then
+    touch "$backup/native-active"
+  fi
+  # Rollback restores the last upgrade. Uninstall restores the original
+  # controller and widget even after multiple native upgrades.
+  if [[ -n $previous && -f $service_dir/$new_service ]]; then
+    if [[ -d $previous/original ]]; then previous=$(readlink -f "$previous/original"); fi
+    ln -s "$previous" "$backup/original"
+  fi
+  for path in "$prefix/bin/peacepiped" "$prefix/bin/peacepipe-ctl" \
+              "$prefix/bin/peacepipe" "$prefix/bin/eapo-ctl" "$service_dir/$new_service" \
+              "$prefix/lib/systemd/user/$new_service"; do
+    if [[ -e $path ]]; then
+      mkdir -p "$backup/files$(dirname "$path")"
+      cp -a "$path" "$backup/files$path"
+    fi
+  done
+  if [[ -d $plugin_dir ]]; then
+    mkdir -p "$backup/files$(dirname "$plugin_dir")"
+    cp -a "$plugin_dir" "$backup/files$plugin_dir"
+  fi
+  if [[ -e $legacy_pipewire_config ]]; then
+    mkdir -p "$backup/files$(dirname "$legacy_pipewire_config")"
+    cp -a "$legacy_pipewire_config" "$backup/files$legacy_pipewire_config"
+  fi
+  # Preserve default device state as evidence for the activation gate.
+  if command -v wpctl >/dev/null; then
+    wpctl status > "$backup/wpctl-status.before" 2>/dev/null || true
+  fi
+
+  cmake --install "$root/build" --prefix "$prefix" >/dev/null
+  mkdir -p "$prefix/share/peacepipe"
+  rm -rf "$prefix/share/peacepipe/staged-lucia.audio"
+  ln -s quick "$prefix/share/peacepipe/staged-lucia.audio"
+  install -Dm755 "$root/bin/eapo-ctl-compat" "$prefix/share/peacepipe/staged-eapo-ctl"
+
+  local legacy_state="$config_home/equalizerapo/state.json"
+  local new_state="$config_home/peacepipe/state.json"
+  if [[ -f $legacy_state && ! -f $new_state ]]; then
+    "$prefix/bin/peacepiped" --migrate-legacy --migrate-only
+  elif [[ ! -f $new_state ]]; then
+    "$prefix/bin/peacepiped" --init-only
+  fi
+
+  printf 'backup=%s\nwidget_activated=0\nwidget_absent=0\n' "$backup" > "$backup/install.env"
+  ln -sfn "$backup" "$backup_root/latest"
+  echo "Peacepipe staged. Backup: $backup"
+  echo "Run ./install-peacepipe --activate to switch the native controller on."
+}
+
+wait_for_managed_routing() {
+  local attempt output
+  for attempt in $(seq 1 100); do
+    if systemctl --user is-active --quiet "$new_service" 2>/dev/null; then
+      output=$("$prefix/bin/peacepipe-ctl" graph-routing 2>/dev/null || true)
+      # The daemon verifies sink -> DSP -> output per channel. A missing
+      # microphone must not roll back a working playback path.
+      if [[ $output == *'"playbackReady":true'* ]]; then
+        return 0
+      fi
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+activate() {
+  local replace=false
+  [[ ${1:-} == --replace-legacy ]] && replace=true
+  local backup
+  backup=$(latest_backup)
+  [[ -n $backup && -f $backup/install.env ]] || { echo "Run --stage first" >&2; exit 1; }
+  [[ -x $prefix/bin/peacepiped && -x $prefix/bin/peacepipe-ctl ]] || {
+    echo "Peacepipe is not installed" >&2; exit 1; }
+
+  if ! $replace && { systemctl --user is-active --quiet "$legacy_service" 2>/dev/null \
+       || [[ -e $legacy_pipewire_config ]]; }; then
+    echo "Legacy EQ is active. Re-run with --activate --replace-legacy." >&2
+    exit 1
+  fi
+
+  stop_legacy_restore
+  if [[ -e $legacy_pipewire_config ]]; then
+    # The drop-in may have changed since staging.
+    mkdir -p "$backup/files$(dirname "$legacy_pipewire_config")"
+    cp -a --remove-destination "$legacy_pipewire_config" "$backup/files$legacy_pipewire_config"
+    rm -f "$legacy_pipewire_config"
+    # pipewire.conf.d modules live in the PipeWire server, not WirePlumber.
+    if ! restart_audio_session; then
+      echo "Could not unload the legacy EQ. Restoring it." >&2
+      rollback
+      exit 1
+    fi
+  fi
+  if [[ -f $prefix/share/peacepipe/staged-eapo-ctl ]]; then
+    install -Dm755 "$prefix/share/peacepipe/staged-eapo-ctl" "$prefix/bin/eapo-ctl"
+  fi
+  mkdir -p "$service_dir"
+  install -Dm644 "$prefix/lib/systemd/user/$new_service" "$service_dir/$new_service"
+  if ! systemctl --user daemon-reload ||
+     ! systemctl --user enable "$new_service" ||
+     ! systemctl --user restart "$new_service" ||
+     ! wait_for_managed_routing; then
+    echo "Peacepipe did not establish its managed graph; restoring the previous service." >&2
+    rollback
+    exit 1
+  fi
+  echo "Peacepipe is active."
+}
+
+activate_widget() {
+  local backup
+  backup=$(latest_backup)
+  [[ -n $backup && -d $prefix/share/peacepipe/staged-lucia.audio ]] || {
+    echo "Run --stage first" >&2; exit 1; }
+  if [[ -d $plugin_dir ]]; then
+    mkdir -p "$backup/files$(dirname "$plugin_dir")"
+    rm -rf "$backup/files$plugin_dir"
+    cp -a "$plugin_dir" "$backup/files$plugin_dir"
+    sed -i 's/^widget_absent=.*/widget_absent=0/' "$backup/install.env"
+    grep -q '^widget_absent=' "$backup/install.env" || echo 'widget_absent=0' >> "$backup/install.env"
+  else
+    sed -i 's/^widget_absent=.*/widget_absent=1/' "$backup/install.env"
+    grep -q '^widget_absent=' "$backup/install.env" || echo 'widget_absent=1' >> "$backup/install.env"
+  fi
+  mkdir -p "$plugin_dir"
+  cp -a "$prefix/share/peacepipe/staged-lucia.audio/." "$plugin_dir/"
+  find "$plugin_dir" -type f -exec chmod 600 {} +
+  sed -i 's/^widget_activated=.*/widget_activated=1/' "$backup/install.env"
+  omarchy restart shell
+  echo "Peacepipe widget installed; the shell was restarted."
+}
+
+rollback() {
+  local backup path
+  backup=$(latest_backup)
+  [[ -n $backup && -f $backup/install.env ]] || { echo "No backup found" >&2; exit 1; }
+  if [[ ${1:-} == --uninstall && -f "$backup/original/install.env" ]]; then
+    backup=$(readlink -f "$backup/original")
+  fi
+  systemctl --user stop "$new_service" 2>/dev/null || true
+  systemctl --user disable "$new_service" 2>/dev/null || true
+  rm -f "$service_dir/$new_service"
+  if [[ ${1:-} != --uninstall && -f "$backup/files$service_dir/$new_service" ]]; then
+    for path in "$prefix/bin/peacepiped" "$prefix/bin/peacepipe-ctl" "$prefix/bin/peacepipe" \
+                "$service_dir/$new_service" "$prefix/lib/systemd/user/$new_service"; do
+      if [[ -f "$backup/files$path" ]]; then
+        cp -a --remove-destination "$backup/files$path" "$path"
+      fi
+    done
+  fi
+  systemctl --user daemon-reload
+  if [[ -f "$backup/files$legacy_pipewire_config" ]] &&
+     ! cmp -s "$backup/files$legacy_pipewire_config" "$legacy_pipewire_config"; then
+    mkdir -p "$(dirname "$legacy_pipewire_config")"
+    cp -a "$backup/files$legacy_pipewire_config" "$legacy_pipewire_config"
+    restart_audio_session
+  fi
+  if [[ -f "$backup/files$prefix/bin/eapo-ctl" ]]; then
+    cp -a --remove-destination "$backup/files$prefix/bin/eapo-ctl" "$prefix/bin/eapo-ctl"
+  elif cmp -s "$prefix/bin/eapo-ctl" "$root/bin/eapo-ctl-compat"; then
+    rm -f "$prefix/bin/eapo-ctl"
+  fi
+  restore_legacy_restore "$backup"
+  if [[ -f $service_dir/$new_service && ! -e $legacy_pipewire_config ]]; then
+    if [[ -f "$backup/native-enabled" ]]; then systemctl --user enable "$new_service"; fi
+    if [[ -f "$backup/native-active" ]]; then systemctl --user start "$new_service"; fi
+  fi
+  if [[ $(grep -c '^widget_activated=1' "$backup/install.env" || true) -gt 0 ]]; then
+    if [[ $(grep -c '^widget_absent=1' "$backup/install.env" || true) -gt 0 ]]; then
+      rm -rf "$plugin_dir"
+      omarchy restart shell
+    elif [[ -d "$backup/files$plugin_dir" ]]; then
+      rm -rf "$plugin_dir"
+      cp -a "$backup/files$plugin_dir" "$plugin_dir"
+      omarchy restart shell
+    fi
+  fi
+  echo "Rolled back to the previous audio service."
+}
+
+uninstall() {
+  local purge=false path
+  [[ ${1:-} == --purge ]] && purge=true
+  rollback --uninstall
+  rm -f "$prefix/bin/peacepiped" "$prefix/bin/peacepipe-ctl" "$prefix/bin/peacepipe" \
+         "$prefix/lib/systemd/user/$new_service"
+  if cmp -s "$prefix/bin/eapo-ctl" "$root/bin/eapo-ctl-compat"; then
+    rm -f "$prefix/bin/eapo-ctl"
+  fi
+  systemctl --user daemon-reload
+  rm -rf "$prefix/share/peacepipe"
+  rm -f "$prefix/share/applications/peacepipe.desktop"
+  rm -f "$prefix/share/licenses/peacepipe/"{LICENSE,Omarchy-App-Templates-MIT.txt}
+  rm -f "$prefix/share/icons/hicolor/scalable/apps/peacepipe.svg"
+  for path in "$root"/app/share/icons/hicolor/*/apps/peacepipe.png; do
+    rm -f "$prefix/share/icons/hicolor/${path#*/app/share/icons/hicolor/}"
+  done
+  if $purge; then
+    rm -rf "$config_home/peacepipe" "$state_home/peacepipe"
+  fi
+  echo "Peacepipe removed."
+}
+
+action=${1:---stage}
+shift || true
+case "$action" in
+  --stage)
+    stage "${1:-}" ;;
+  --activate)
+    do_widget=false
+    replace_arg=""
+    for arg in "$@"; do
+      case "$arg" in
+        --replace-legacy) replace_arg=--replace-legacy ;;
+        --activate-widget) do_widget=true ;;
+        *) usage; exit 2 ;;
+      esac
+    done
+    activate "$replace_arg"
+    if $do_widget; then activate_widget; fi
+    ;;
+  --activate-widget) activate_widget ;;
+  --rollback) rollback ;;
+  --uninstall)
+    uninstall "${1:-}" ;;
+  --help|-h) usage ;;
+  *) usage; exit 2 ;;
+esac

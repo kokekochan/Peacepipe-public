@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Update an existing Omarchy Audio & Equalizer widget without replacing shell.json.
+set -euo pipefail
+cd "$(dirname "$0")"
+umask 077
+dst="$HOME/.config/omarchy/plugins/lucia.audio"
+[[ -f "$dst/manifest.json" && -f "$HOME/.local/bin/eapo-ctl" ]] || {
+  echo "Install the native EQ and enable lucia.audio first." >&2
+  exit 1
+}
+backup=$(mktemp -d "$HOME/eq-widget-backup.XXXXXXXX")
+echo "Backup: $backup"
+cp -a "$dst" "$HOME/.local/bin/eapo-ctl" "$HOME/.config/equalizerapo" "$backup/"
+put() {
+  local tmp
+  tmp=$(mktemp "$2.tmp.XXXXXXXX")
+  if [[ $1 == *.qml ]]; then
+    # Omarchy rejects symlinks in plugins. Resolve the shared token locally
+    # in the installed copy without keeping two palettes in the repository.
+    sed 's|^import "../quick/Brand.js" as Brand$|import "Brand.js" as Brand|' "$1" > "$tmp"
+    chmod "$3" "$tmp"
+  else
+    install -m "$3" "$1" "$tmp"
+  fi
+  mv -fT "$tmp" "$2"
+}
+mkdir -p "$HOME/.local/share/equalizerapo"
+put core/builtin-presets.json "$HOME/.local/share/equalizerapo/builtin-presets.json" 600
+put bin/eapo-ctl "$HOME/.local/bin/eapo-ctl" 700
+put quick/Brand.js "$dst/Brand.js" 600
+for file in i18n/en.json Model.js EqualizerView.qml Panel.qml manifest.json; do
+  put "lucia.audio/$file" "$dst/$file" 600
+done
+omarchy restart shell

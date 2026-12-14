@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+pw-dump | jq -e --slurpfile st "$HOME/.config/equalizerapo/state.json" '
+  [.[]|select(.info.props["node.name"]=="equalizer_apo")] as $nodes |
+  ($nodes[0].info.params.Props[]?.params | select(.[0]=="eq_preamp:Gain 1")) as $p |
+  $st[0] as $s |
+  (if $s.enabled==false then 0 elif $s.preventClipping then
+    [$s.preamp, -([0, $s.bands[].gain]|max)]|min else $s.preamp end) as $db |
+  ($nodes|length)==1 and ($s.bands|length)==10 and
+  (($p[1]-pow(10;$db/20))|fabs)<0.0001 and
+  all(range(10); . as $i | ($p|index("eq_band_\($i):Gain")) as $j |
+    ($p|index("eq_band_\($i):Freq")) as $f |
+    ($p|index("eq_band_\($i):Q")) as $q |
+    (($s.enabled==false) or ($f!=null and $q!=null and
+      (($p[$f+1]-$s.bands[$i].freq)|fabs)<0.001 and
+      (($p[$q+1]-$s.bands[$i].q)|fabs)<0.0001)) and
+    $j!=null and $p[$j+1]==(if $s.enabled then $s.bands[$i].gain else 0 end))'

@@ -1,0 +1,33 @@
+pkgname=peacepipe
+pkgver=3.0.0
+pkgrel=1
+pkgdesc='Native PipeWire audio management, DSP and Omarchy quick panel'
+arch=('x86_64')
+license=('GPL-3.0-or-later')
+depends=('qt6-base' 'qt6-declarative' 'pipewire' 'libpipewire')
+makedepends=('cmake' 'ninja' 'pkgconf' 'gtest')
+optdepends=('wireplumber: hardware profile and stream policy'
+            'quickshell: Omarchy quick panel'
+            'easyeffects: import existing presets')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP') # Replace with the verified source archive SHA-256 before building.
+
+build() {
+  cmake -S "$pkgname-$pkgver" -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DPEACEPIPE_INTEGRATION_TESTS=OFF
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure -E 'signal_path|control_plane_soak|ipc_latency'
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 "$pkgname-$pkgver/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$pkgname-$pkgver/LICENSES/Omarchy-App-Templates-MIT.txt" \
+    "$pkgdir/usr/share/licenses/$pkgname/Omarchy-App-Templates-MIT.txt"
+}

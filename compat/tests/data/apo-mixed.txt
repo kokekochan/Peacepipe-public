@@ -1,0 +1,15 @@
+# Synthetic Equalizer APO / Peace command coverage
+; Semicolon comment on its own line
+Preamp: -6.5 dB
+Filter 1: ON PK Fc 100 Hz Gain 14.5 dB Q 1.2
+Filter 2: OFF LS Fc 105 Hz Gain -3.0 dB BW 0.7
+Filter 3: ON HP Fc 30 Hz Gain 0 dB Q 0.707
+Filter 4: ON AP Fc 1000 Hz Q 1.0
+Include: base-preset.txt
+Device: Synthetic Test Device
+Channel: L R
+Filter 5: ON NO Fc 4000 Hz Gain -20 dB Q 8.0
+Copy: L=R
+Delay: 5 ms
+VST: SyntheticPlugin
+Convolution: impulse.wav

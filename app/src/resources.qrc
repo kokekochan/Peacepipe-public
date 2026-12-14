@@ -1,0 +1,23 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="Brand.js">../../quick/Brand.js</file>
+        <file alias="AudioDevices.qml">../../quick/AudioDevices.qml</file>
+        <file alias="ViewMode.qml">../../quick/ViewMode.qml</file>
+        <file alias="OutputPicker.qml">../../quick/OutputPicker.qml</file>
+        <file alias="NormalView.qml">../../quick/NormalView.qml</file>
+        <file alias="RecordButton.qml">../../quick/RecordButton.qml</file>
+        <file alias="RecordingFolder.qml">../../quick/RecordingFolder.qml</file>
+        <file alias="EqButton.qml">../../quick/EqButton.qml</file>
+        <file alias="FlatNumber.qml">../../quick/FlatNumber.qml</file>
+        <file alias="FlatSlider.qml">../../quick/FlatSlider.qml</file>
+        <file alias="Effects.js">../../quick/Effects.js</file>
+        <file alias="EffectControls.qml">../../quick/EffectControls.qml</file>
+        <file alias="FlatButton.qml">../../quick/FlatButton.qml</file>
+        <file alias="FlatPicker.qml">../../quick/FlatPicker.qml</file>
+        <file alias="BandBank.qml">../../quick/BandBank.qml</file>
+        <file alias="AdvancedEqualizer.qml">../../quick/AdvancedEqualizer.qml</file>
+        <file alias="peacepipe.svg">../share/peacepipe.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+    </qresource>
+</RCC>

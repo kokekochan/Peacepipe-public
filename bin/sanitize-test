@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+kind=${1:-asan}
+case "$kind" in
+  asan) dir="$root/build-sanitize"; flags=(-DPEACEPIPE_SANITIZERS=ON) ;;
+  tsan) dir="$root/build-tsan"; flags=(-DPEACEPIPE_THREAD_SANITIZER=ON) ;;
+  *) echo "Usage: bin/sanitize-test [asan|tsan]" >&2; exit 2 ;;
+esac
+cmake -S "$root" -B "$dir" -DCMAKE_BUILD_TYPE=Debug \
+  -DPEACEPIPE_INTEGRATION_TESTS=OFF "${flags[@]}" >/dev/null
+cmake --build "$dir" -j"$(nproc)" >/dev/null
+if [[ $kind == asan ]]; then
+  # System fontconfig/fcitx/Qt platform input modules keep process-lifetime
+  # allocations. Check them for invalid access/UB, but do not attribute their
+  # leak reports to Peacepipe; all non-GUI tests run with leak detection on.
+  ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+    ctest --test-dir "$dir" --output-on-failure -j1 -E '^peacepipe_app_tests$'
+  ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+    ctest --test-dir "$dir" --output-on-failure -j1 -R '^peacepipe_app_tests$'
+else
+  TSAN_OPTIONS=halt_on_error=1:report_thread_leaks=0:suppressions="$root/tests/tsan.supp" \
+    ctest --test-dir "$dir" --output-on-failure -j1 -E '^peacepipe_app_tests$'
+fi
